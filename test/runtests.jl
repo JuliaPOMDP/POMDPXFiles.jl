@@ -113,3 +113,7 @@ end
         write(BadObsPOMDP(), POMDPXFile("bad_obs_test.pomdpx"))
     end
 end
+
+@testset "MOMDP writer" begin
+    include("terminal_reward_momdp.jl")
+end

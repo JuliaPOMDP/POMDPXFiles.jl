@@ -421,7 +421,7 @@ function Base.write(momdp::MOMDP, pomdpx::AbstractPOMDPXFile)
     else
         n_belief_xml = n_xs + n_ys
     end
-    if is_x_prime_dependent_on_y(momdp)
+    if writes_x_prime_dependent_on_y(momdp)
         n_trans_xml_x = n_xs * n_ys * n_as * n_xs
     else
         n_trans_xml_x = n_xs * n_as * n_xs
@@ -572,6 +572,17 @@ function belief_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     write(out_file, "\t\t</InitialStateBelief>\n\n\n")
 end
 
+# Whether the visible state transitions must be written conditioned on y. Terminal states are
+# written as absorbing, so if x is terminal for only some y, then x' depends on y in the file even
+# when `transition_x` does not.
+function writes_x_prime_dependent_on_y(momdp::MOMDP)
+    is_x_prime_dependent_on_y(momdp) && return true
+    ys = ordered_states_y(momdp)
+    return any(ordered_states_x(momdp)) do x
+        any(y -> isterminal(momdp, (x, y)) != isterminal(momdp, (x, first(ys))), ys)
+    end
+end
+
 function trans_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     xname = pomdpx.state_name * "x"
     yname = pomdpx.state_name * "y"
@@ -584,9 +595,10 @@ function trans_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     write(out_file, "\t<StateTransitionFunction>\n")
     
     # Transition probability table for visible states
+    x_prime_dependent_on_y = writes_x_prime_dependent_on_y(momdp)
     str = "\t\t<CondProb>\n"
     str *= "\t\t\t<Var>$(xname)1</Var>\n"
-    if is_x_prime_dependent_on_y(momdp)
+    if x_prime_dependent_on_y
         str *= "\t\t\t<Parent>$(aname) $(xname)0 $(yname)0</Parent>\n"
     else
         str *= "\t\t\t<Parent>$(aname) $(xname)0</Parent>\n"
@@ -594,7 +606,7 @@ function trans_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     str *= "\t\t\t<Parameter type = \"TBL\">\n"
     write(out_file, str)
     
-    if is_x_prime_dependent_on_y(momdp)
+    if x_prime_dependent_on_y
         for (i, xi) in enumerate(xs)
             for (j, yi) in enumerate(ys)
                 if isterminal(momdp, (xi, yi))
@@ -783,7 +795,7 @@ function obs_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
                   Check that there is an `observation(::M, ::A, ::S)` method available (or an (::A, ::S) method of the observation function for a QuickPOMDP).
                   
                   This warning is designed to give a helpful hint to fix errors, but may not always be relevant.
-                  """, M=typeof(pomdp), S=typeof(first(pomdp_states)), A=typeof(first(acts)))
+                  """, M=typeof(momdp), S=typeof((first(xs), first(ys))), A=typeof(first(acts)))
         end
         rethrow(ex)
     end
@@ -822,6 +834,7 @@ function reward_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     xs = ordered_states_x(momdp)
     ys = ordered_states_y(momdp)
     acts = ordered_actions(momdp)
+    rew = StateActionReward(momdp)
     
     write(out_file, "\t<RewardFunction>\n")
     str = "\t\t<Func>\n"
@@ -832,9 +845,17 @@ function reward_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
 
     for (i, xi) in enumerate(xs)
         for (j, yi) in enumerate(ys)
+            # Terminal states are absorbing in the file, so any reward written for them would be
+            # collected forever. Entries that are not written have the value 0.
+            if isterminal(momdp, (xi, yi))
+                for _ in 1:length(acts)
+                    next!(p1)
+                end
+                continue
+            end
             str = ""
             for (k, ai) in enumerate(acts)
-                r = reward(momdp, (xi, yi), ai)
+                r = rew((xi, yi), ai)
                 str *= "\t\t\t\t<Entry>\n"
                 str *= "\t\t\t\t\t<Instance>a$(k-1) s$(i-1) s$(j-1)</Instance>\n"
                 str *= "\t\t\t\t\t<ValueTable>$(r)</ValueTable>\n"
