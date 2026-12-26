@@ -783,7 +783,7 @@ function obs_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
                   Check that there is an `observation(::M, ::A, ::S)` method available (or an (::A, ::S) method of the observation function for a QuickPOMDP).
                   
                   This warning is designed to give a helpful hint to fix errors, but may not always be relevant.
-                  """, M=typeof(pomdp), S=typeof(first(pomdp_states)), A=typeof(first(acts)))
+                  """, M=typeof(momdp), S=typeof((first(xs), first(ys))), A=typeof(first(acts)))
         end
         rethrow(ex)
     end
@@ -822,6 +822,7 @@ function reward_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
     xs = ordered_states_x(momdp)
     ys = ordered_states_y(momdp)
     acts = ordered_actions(momdp)
+    rew = StateActionReward(momdp)
     
     write(out_file, "\t<RewardFunction>\n")
     str = "\t\t<Func>\n"
@@ -832,9 +833,17 @@ function reward_xml(momdp::MOMDP, pomdpx::POMDPXFile, out_file::IOStream, p1)
 
     for (i, xi) in enumerate(xs)
         for (j, yi) in enumerate(ys)
+            # Terminal states are absorbing in the file, so any reward written for them would be
+            # collected forever. Entries that are not written have the value 0.
+            if isterminal(momdp, (xi, yi))
+                for _ in 1:length(acts)
+                    next!(p1)
+                end
+                continue
+            end
             str = ""
             for (k, ai) in enumerate(acts)
-                r = reward(momdp, (xi, yi), ai)
+                r = rew((xi, yi), ai)
                 str *= "\t\t\t\t<Entry>\n"
                 str *= "\t\t\t\t\t<Instance>a$(k-1) s$(i-1) s$(j-1)</Instance>\n"
                 str *= "\t\t\t\t\t<ValueTable>$(r)</ValueTable>\n"
