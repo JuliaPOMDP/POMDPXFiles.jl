@@ -115,6 +115,61 @@ end
     end
 end
 
+# `transition_x` does not depend on y, so the flag is false, but x can still be terminal for only
+# some y. Terminal states are absorbing in the file, so there the written x' does depend on y.
+struct IndependentXMOMDP <: TwoStepMOMDP
+    terminals::Vector{Tuple{Int,Int}}
+end
+MOMDPs.is_x_prime_dependent_on_y(::IndependentXMOMDP) = false
+MOMDPs.transition_x(::IndependentXMOMDP, s::Tuple{Int,Int}, a::Int) =
+    s[1] == 1 ? SparseCat([1, 2], [0.25, 0.75]) : Deterministic(2)
+POMDPs.reward(::IndependentXMOMDP, s::Tuple{Int,Int}, a::Int) = Float64(s[1])
+POMDPs.observation(::IndependentXMOMDP, a::Int, sp::Tuple{Int,Int}) = Deterministic(1)
+
+# Write `m` and read back p(x' | x, y, a) as an array indexed by [x, y, a, x']. Also return the
+# parents of x' in the file.
+function written_transition_x(m::MOMDP)
+    text = mktempdir() do dir
+        file = joinpath(dir, "model.pomdpx")
+        write(m, POMDPXFile(file))
+        read(file, String)
+    end
+    block = match(r"<StateTransitionFunction>\s*<CondProb>(.*?)</CondProb>"s, text).captures[1]
+    parents = split(match(r"<Parent>([^<]*)</Parent>", block).captures[1])
+    table = zeros(2, 2, 2, 2)
+    for e in eachmatch(r"<Instance>([^<]*)</Instance>\s*<ProbTable>([^<]*)</ProbTable>", block)
+        # Expand `*` to every value
+        ids = [w == "*" ? (1:2) : [parse(Int, w[2:end]) + 1] for w in split(e.captures[1])]
+        a, x, y, xp = length(parents) == 3 ? ids : (ids[1], ids[2], 1:2, ids[3])
+        table[x, y, a, xp] .= parse(Float64, e.captures[2])
+    end
+    return table, parents
+end
+
+@testset "MOMDP x terminal for only some y" begin
+    # (1, 1) covers a terminal first y, and (1, 2) covers a terminal y that is not the first
+    for terminals in ([(1, 1)], [(1, 2)], [(1, 1), (2, 2)])
+        m = IndependentXMOMDP(terminals)
+        table, parents = written_transition_x(m)
+        @test length(parents) == 3
+        for x in 1:2, y in 1:2, a in 1:2, xp in 1:2
+            expected = isterminal(m, (x, y)) ? Float64(xp == x) : pdf(transition_x(m, (x, y), a), xp)
+            @test table[x, y, a, xp] == expected
+        end
+    end
+
+    # Otherwise the smaller form without y is still used
+    for terminals in ([], [(1, 1), (1, 2)], [(2, 1), (2, 2)])
+        m = IndependentXMOMDP(terminals)
+        table, parents = written_transition_x(m)
+        @test length(parents) == 2
+        for x in 1:2, y in 1:2, a in 1:2, xp in 1:2
+            expected = isterminal(m, (x, y)) ? Float64(xp == x) : pdf(transition_x(m, (x, y), a), xp)
+            @test table[x, y, a, xp] == expected
+        end
+    end
+end
+
 @testset "MOMDP a, sp observation warning" begin
     logs, _ = Test.collect_test_logs() do
         @test_throws MethodError cd(mktempdir()) do
